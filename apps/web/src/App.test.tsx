@@ -3351,6 +3351,345 @@ describe("App mention autocomplete", () => {
     ).toHaveLength(0);
   });
 
+  it("房主可在侧栏右键或更多菜单重命名子会话，活跃任务期间仍可改名，回车保存并实时同步顶栏与远端变更", async () => {
+    const { row, socket, a, b, sessions, draft, composer, message } =
+      await renderRoomSessions(true);
+    fireEvent.click(row("设计稿"));
+    draft("进行中的草稿");
+
+    // 存在 running 任务时，删除被禁用，但重命名保持可用
+    const now = new Date().toISOString();
+    act(() =>
+      socket.serverEvent({
+        type: "invocation.updated",
+        invocation: {
+          id: "00000000-0000-4000-8000-000000000071",
+          roomId: "general",
+          sessionId: a,
+          messageId: message(2, "").id,
+          agentId: "00000000-0000-4000-8000-000000000051",
+          agentName: "worker",
+          requesterName: "Alice",
+          requesterType: "human",
+          status: "running",
+          attempts: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+      }),
+    );
+
+    const trigger = screen.getByLabelText("子话题「设计稿」的更多操作");
+    fireEvent.click(trigger);
+    expect(screen.getByRole<HTMLButtonElement>("menuitem", { name: /删除子话题/ }).disabled).toBe(
+      true,
+    );
+    const renameItem = screen.getByRole<HTMLButtonElement>("menuitem", { name: "重命名…" });
+    expect(renameItem.disabled).toBe(false);
+    fireEvent.click(renameItem);
+
+    const dialog = screen.getByRole("dialog", { name: "重命名子会话" });
+    const input = within(dialog).getByLabelText<HTMLInputElement>("会话名称");
+    const save = () => within(dialog).getByRole<HTMLButtonElement>("button", { name: "保存" });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("设计稿");
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("设计稿".length);
+    expect(save().disabled).toBe(true);
+
+    // 仅加空白、清空或全空白时禁用保存
+    fireEvent.change(input, { target: { value: "  设计稿  " } });
+    expect(save().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(save().disabled).toBe(true);
+
+    // Esc 取消并回焦到「⋯」触发按钮，不发 PATCH
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(
+      0,
+    );
+
+    // 通过右键打开重命名弹窗并回车提交，自动折叠空白与清洗控制字符
+    fireEvent.contextMenu(row("设计稿"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const dialog2 = screen.getByRole("dialog", { name: "重命名子会话" });
+    const input2 = within(dialog2).getByLabelText<HTMLInputElement>("会话名称");
+    fireEvent.change(input2, { target: { value: "  设计\u202e\t定稿  " } });
+    const renamedSessions = sessions.map((item) =>
+      item.id === a ? { ...item, title: "设计 定稿" } : item,
+    );
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ id: a, sessions: renamedSessions }));
+    fireEvent.submit(input2.closest("form")!);
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull());
+    const patches = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    expect(String(patches[0]![0])).toMatch(new RegExp("/api/rooms/general/sessions/" + a + "$"));
+    expect(JSON.parse(String(patches[0]![1]?.body))).toEqual({ title: "设计 定稿" });
+
+    // 侧栏、顶栏、输入框占位符同步更新，草稿和当前选中不变，焦点回到行
+    expect(row("设计 定稿").getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(row("设计 定稿"));
+    expect(document.querySelector(".session-trigger")?.textContent).toContain("设计 定稿");
+    expect(composer().placeholder).toContain("设计 定稿");
+    expect(composer().value).toBe("进行中的草稿");
+
+    // 另一窗口广播 rooms.changed 重命名其他子会话，侧栏即时更新且不切换当前会话
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: {
+          ...roomSummary("general"),
+          latestSeq: 3,
+          sessions: renamedSessions.map((item) =>
+            item.id === b ? { ...item, title: "发版清单" } : item,
+          ),
+        },
+      }),
+    );
+    expect(row("发版清单")).toBeTruthy();
+    expect(row("设计 定稿").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("重命名报错保留输入；全部会话弹窗内支持改名（含已归档），筛选卸载后回焦搜索框", async () => {
+    const { row, socket, a, b, sessions } = await renderRoomSessions(true);
+    // 先在侧栏触发失败：弹窗不关，输入保留，编辑后清除报错
+    fireEvent.click(screen.getByLabelText("子话题「设计稿」的更多操作"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const errDialog = screen.getByRole("dialog", { name: "重命名子会话" });
+    const errInput = within(errDialog).getByLabelText<HTMLInputElement>("会话名称");
+    fireEvent.change(errInput, { target: { value: "重试名称" } });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ error: "这个子话题已不存在。", code: "SESSION_NOT_FOUND" }, 404),
+    );
+    fireEvent.click(within(errDialog).getByRole("button", { name: "保存" }));
+    expect((await within(errDialog).findByRole("alert")).textContent).toContain(
+      "这个子话题已不存在。",
+    );
+    expect(errInput.value).toBe("重试名称");
+    fireEvent.change(errInput, { target: { value: "修正名称" } });
+    expect(within(errDialog).queryByRole("alert")).toBeNull();
+    fireEvent.keyDown(errDialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull();
+
+    // 打开「查看全部会话」弹窗，输入搜索词「设」
+    fireEvent.click(screen.getByText("查看全部会话"));
+    const listDialog = screen.getByRole("dialog", { name: "general 的会话" });
+    const search = within(listDialog).getByRole<HTMLInputElement>("searchbox");
+    fireEvent.change(search, { target: { value: "设" } });
+    const listMore = within(listDialog).getByLabelText("子话题「设计稿」的更多操作");
+    fireEvent.click(listMore);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const nested = screen.getByRole("dialog", { name: "重命名子会话" });
+
+    // Esc 只关改名弹窗，外层「全部会话」弹窗和搜索词保留，焦点回到「⋯」
+    fireEvent.keyDown(nested, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull();
+    expect(listDialog.isConnected).toBe(true);
+    expect(search.value).toBe("设");
+    expect(document.activeElement).toBe(listMore);
+
+    // 改名后不再匹配「设」而从列表卸载，焦点安全回退到搜索框
+    fireEvent.click(listMore);
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const nested2 = screen.getByRole("dialog", { name: "重命名子会话" });
+    fireEvent.change(within(nested2).getByLabelText("会话名称"), {
+      target: { value: "联调清单" },
+    });
+    const renamedA = sessions.map((item) =>
+      item.id === a ? { ...item, title: "联调清单" } : item,
+    );
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ id: a, sessions: renamedA }));
+    fireEvent.click(within(nested2).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull());
+    expect(listDialog.isConnected).toBe(true);
+    expect(document.activeElement).toBe(search);
+
+    // 清空搜索、切到「已归档」标签后，已归档子会话也可安全改名且留在已归档视图
+    fireEvent.change(search, { target: { value: "" } });
+    const withArchived = renamedA.map((item) =>
+      item.id === b ? { ...item, archived: true } : item,
+    );
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: { ...roomSummary("general"), latestSeq: 3, sessions: withArchived },
+      }),
+    );
+    fireEvent.click(within(listDialog).getByRole("button", { name: "已归档" }));
+    fireEvent.click(within(listDialog).getByLabelText("子话题「发布包」的更多操作"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const archDialog = screen.getByRole("dialog", { name: "重命名子会话" });
+    fireEvent.change(within(archDialog).getByLabelText("会话名称"), {
+      target: { value: "归档复盘" },
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({
+        id: b,
+        sessions: withArchived.map((item) =>
+          item.id === b ? { ...item, title: "归档复盘" } : item,
+        ),
+      }),
+    );
+    fireEvent.click(within(archDialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull());
+    expect(within(listDialog).getByText("归档复盘")).toBeTruthy();
+    expect(row("联调清单")).toBeTruthy();
+  });
+
+  it("重命名请求在途时收到并发 rooms.changed：保留其他会话更新，也不回退另一窗口的较新改名", async () => {
+    const { row, socket, a, b, sessions } = await renderRoomSessions(true);
+    // 场景 1：改名 a 在途时，b 收到新消息（unreadSeq 推进），PATCH 回执只合并 a 的新标题不丢 b 的未读点
+    fireEvent.contextMenu(row("设计稿"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const d1 = screen.getByRole("dialog", { name: "重命名子会话" });
+    fireEvent.change(within(d1).getByLabelText("会话名称"), { target: { value: "新版设计" } });
+    let resolve1!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve1 = done;
+      }),
+    );
+    fireEvent.click(within(d1).getByRole("button", { name: "保存" }));
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: {
+          ...roomSummary("general"),
+          latestSeq: 5,
+          sessions: sessions.map((item) =>
+            item.id === b ? { ...item, latestSeq: 5, unreadSeq: 5 } : item,
+          ),
+        },
+      }),
+    );
+    await act(async () =>
+      resolve1(
+        jsonResponse({
+          id: a,
+          sessions: sessions.map((item) => (item.id === a ? { ...item, title: "新版设计" } : item)),
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull());
+    expect(row("新版设计")).toBeTruthy();
+    expect(row("发布包").querySelector(".room-unread")).not.toBeNull();
+
+    // 场景 2：再次改名 a 在途时，另一窗口已把 a 改成「远端最新」，迟到回执不把标题回退
+    fireEvent.contextMenu(row("新版设计"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
+    const d2 = screen.getByRole("dialog", { name: "重命名子会话" });
+    fireEvent.change(within(d2).getByLabelText("会话名称"), { target: { value: "本地旧稿" } });
+    let resolve2!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve2 = done;
+      }),
+    );
+    fireEvent.click(within(d2).getByRole("button", { name: "保存" }));
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: {
+          ...roomSummary("general"),
+          latestSeq: 5,
+          sessions: sessions.map((item) =>
+            item.id === a
+              ? { ...item, title: "远端最新" }
+              : item.id === b
+                ? { ...item, latestSeq: 5, unreadSeq: 5 }
+                : item,
+          ),
+        },
+      }),
+    );
+    await act(async () =>
+      resolve2(
+        jsonResponse({
+          id: a,
+          sessions: sessions.map((item) => (item.id === a ? { ...item, title: "本地旧稿" } : item)),
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "重命名子会话" })).toBeNull());
+    expect(row("远端最新")).toBeTruthy();
+    expect(row("本地旧稿")).toBeUndefined();
+  });
+
+  it("访客查看子会话菜单时不显示重命名、归档和删除入口", async () => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("/api/meta")
+          ? Promise.resolve(
+              jsonResponse({
+                name: "SuperHive",
+                roomId: "general",
+                httpUrl: "http://localhost:8787",
+                wsUrl: "ws://localhost:8787/ws",
+                mcpUrl: "http://localhost:8787/mcp",
+              }),
+            )
+          : originalFetch(input, init),
+      ),
+    );
+    const guest = {
+      role: "guest",
+      token: "hvs_guest",
+      username: "bob",
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    } as unknown as GuestAccess;
+    const self = participant("00000000-0000-4000-8000-000000000001", guest.username, "human");
+    const subId = "00000000-0000-4000-8000-000000000011";
+    render(<App guest={guest} />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    await act(async () =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 1,
+      }),
+    );
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: {
+          ...roomSummary("general"),
+          latestSeq: 2,
+          sessions: [
+            { id: "main", title: "", archived: false, firstSeq: 1, latestSeq: 1, unreadSeq: 1 },
+            {
+              id: subId,
+              title: "设计稿",
+              archived: false,
+              firstSeq: 2,
+              latestSeq: 2,
+              unreadSeq: 2,
+            },
+          ],
+        },
+      }),
+    );
+    const trigger = screen.getByLabelText("子话题「设计稿」的更多操作");
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu", { name: "设计稿" });
+    expect(within(menu).getByRole("menuitem", { name: "打开" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "置顶" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: "重命名…" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: "归档" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: "删除子话题" })).toBeNull();
+  });
+
   it("从贴底的主对话切到子会话再定位原文，恢复位置的滚动事件不能打断定位", async () => {
     // 贴底跟随与高亮定位分别观察同一个列表，尺寸变化须通知所有仍在监听的观察者。
     const listeners = new Set<() => void>();

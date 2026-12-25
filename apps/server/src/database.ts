@@ -2213,20 +2213,32 @@ export class HiveDatabase {
       .get(roomId, id) as { archived: number; source_message_id: string | null } | undefined;
   }
 
-  createSession(roomId: string, title: string, sourceMessageId?: string): string {
+  private normalizeSessionTitle(title: string): string {
     const name = stripUnsafeCharacters(title).replace(/\s+/g, " ").trim();
+    if (!name || name.length > 80)
+      throw new HiveError("INVALID_SESSION", serverText("error.session.titleInvalid"));
+    return name;
+  }
+
+  createSession(roomId: string, title: string, sourceMessageId?: string): string {
+    const name = this.normalizeSessionTitle(title);
     const source = sourceMessageId ? this.getMessage(sourceMessageId) : undefined;
-    if (
-      !name ||
-      name.length > 80 ||
-      (sourceMessageId && (!source || source.roomId !== roomId || source.deletedAt))
-    )
+    if (sourceMessageId && (!source || source.roomId !== roomId || source.deletedAt))
       throw new HiveError("INVALID_SESSION", serverText("error.request.invalid"));
     const id = randomUUID();
     this.db
       .prepare("INSERT INTO room_sessions(id,room_id,title,source_message_id) VALUES(?,?,?,?)")
       .run(id, roomId, name, sourceMessageId ?? null);
     return id;
+  }
+
+  renameSession(roomId: string, id: string, title: string): boolean {
+    const name = this.normalizeSessionTitle(title);
+    return (
+      this.db
+        .prepare("UPDATE room_sessions SET title=? WHERE room_id=? AND id=?")
+        .run(name, roomId, id).changes > 0
+    );
   }
 
   archiveSession(roomId: string, id: string, archived: boolean): boolean {

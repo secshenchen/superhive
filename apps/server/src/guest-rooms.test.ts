@@ -246,6 +246,20 @@ describe("我以访客身份加入的别人的房间", () => {
       expect(guestServerSchema.safeParse(listed.body.servers[0]).success).toBe(true);
     });
 
+    // 对方房主重命名该子会话后，本机拉取到的远程侧栏摘要随之更新
+    expect(
+      (await remote.api("PATCH", `/api/rooms/general/sessions/${subId}`, { title: "并发排查" }))
+        .status,
+    ).toBe(200);
+    now += 61_000;
+    await local("GET", "/api/local/guest-rooms");
+    await vi.waitFor(async () => {
+      const listed = await local("GET", "/api/local/guest-rooms");
+      expect(listed.body.servers[0]?.rooms[0]?.sessions).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: subId, title: "并发排查" })]),
+      );
+    });
+
     // 重启后从 guest-rooms.json 还原 sessions
     const restarted = await startLocal({ now: () => now });
     const reloaded = await restarted.local("GET", "/api/local/guest-rooms");

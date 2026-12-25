@@ -713,6 +713,120 @@ describe("限时邀请与访客会话", () => {
     ).toMatchObject({ message: { sessionId } });
   });
 
+  it("仅房主可重命名子话题，做标题清洗与边界校验，广播 rooms.changed 且不影响活跃任务和消息", async () => {
+    const { invite, redeem, join, api, guestHeaders } = await start();
+    const owner = await join("rd", "human");
+    const worker = await join("worker", "agent", undefined, "general", {
+      features: ["room-sessions"],
+    });
+    const guestToken = (await redeem((await invite(60)).token, "alice")).body.token as string;
+    const guest = await join("alice", "human", guestToken);
+    for (const peer of [owner, worker, guest])
+      await peer.next((event) => event.type === "room.snapshot");
+    const guestAuth = guestHeaders(guestToken);
+    const url = "/api/rooms/general/sessions";
+    const a = (await api("POST", url, { title: "旧话题" })).body.id as string;
+    await owner.next(
+      (e) => e.type === "rooms.changed" && !!e.room.sessions?.some((s) => s.id === a),
+    );
+    await guest.next(
+      (e) => e.type === "rooms.changed" && !!e.room.sessions?.some((s) => s.id === a),
+    );
+
+    // 子会话里有消息和等待放行的活跃任务，重命名不受阻塞且不破坏任务/消息归属
+    guest.send({
+      type: "message.send",
+      clientMessageId: "rename-busy-msg",
+      content: "@worker check",
+      sessionId: a,
+    });
+    const blocked = await owner.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "blocked",
+    );
+    if (blocked.type !== "invocation.updated") throw new Error("missing invocation");
+    expect(blocked.invocation.sessionId).toBe(a);
+
+    const path = `${url}/${a}`;
+    // 鉴权：未登录 401，访客 403 OWNER_ONLY
+    expect(
+      (await api("PATCH", path, { title: "未登录" }, { "Content-Type": "application/json" }))
+        .status,
+    ).toBe(401);
+    const forbidden = await api("PATCH", path, { title: "访客改名" }, guestAuth);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe("OWNER_ONLY");
+
+    // 参数与标题校验：main、非法 body、空/纯不可见字符/超 80 字
+    expect((await api("PATCH", `${url}/main`, { title: "主对话改名" })).status).toBe(400);
+    expect((await api("PATCH", path, {})).status).toBe(400);
+    expect((await api("PATCH", path, { title: "合法", archived: true })).status).toBe(400);
+    for (const badTitle of ["", "   ", "\u202e\u202c", "x".repeat(81)]) {
+      const bad = await api("PATCH", path, { title: badTitle });
+      expect(bad.status).toBe(400);
+      expect(bad.body.code).toBe("INVALID_SESSION");
+    }
+
+    // 不存在的子会话、跨房间、不存在或已归档的房间 -> 404
+    const missing = await api("PATCH", `${url}/00000000-0000-4000-8000-000000000099`, {
+      title: "不存在",
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe("SESSION_NOT_FOUND");
+    expect((await api("POST", "/api/rooms", { id: "side", name: "Side" })).status).toBe(201);
+    const sideSub = (await api("POST", "/api/rooms/side/sessions", { title: "侧室话题" })).body
+      .id as string;
+    expect((await api("PATCH", `/api/rooms/side/sessions/${a}`, { title: "跨房" })).status).toBe(
+      404,
+    );
+    expect((await api("PATCH", `/api/rooms/ghost/sessions/${a}`, { title: "无房" })).status).toBe(
+      404,
+    );
+    expect((await api("PATCH", "/api/rooms/side", { archived: true })).status).toBe(200);
+    expect(
+      (await api("PATCH", `/api/rooms/side/sessions/${sideSub}`, { title: "归档房" })).status,
+    ).toBe(404);
+
+    // 房主在任务阻塞期间重命名：自动折叠空白与清洗危险字符、广播 rooms.changed、消息和任务保持原样
+    const renamed = await api("PATCH", path, { title: "  并行\u202e\n  排查  " });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.id).toBe(a);
+    expect(renamed.body.sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: a, title: "并行 排查", archived: false }),
+      ]),
+    );
+    for (const peer of [owner, guest]) {
+      const changed = await peer.next(
+        (e) =>
+          e.type === "rooms.changed" &&
+          e.room.id === "general" &&
+          !!e.room.sessions?.some((s) => s.id === a && s.title === "并行 排查"),
+      );
+      expect(changed.type).toBe("rooms.changed");
+    }
+    expect(
+      (await api("GET", `/api/rooms/general/messages?sessionId=${a}`)).body.messages,
+    ).toMatchObject([{ content: "@worker check", sessionId: a }]);
+    owner.send({ type: "invocation.retry", invocationId: blocked.invocation.id });
+    const delivered = await worker.next((event) => event.type === "agent.mentioned");
+    expect(delivered.type === "agent.mentioned" && delivered.message.sessionId).toBe(a);
+
+    // 已归档子话题仍可重命名并广播，归档状态不变
+    expect((await api("POST", url, { id: a, archived: true })).status).toBe(200);
+    const archivedRename = await api("PATCH", path, { title: "归档结论" });
+    expect(archivedRename.status).toBe(200);
+    expect(archivedRename.body.sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: a, title: "归档结论", archived: true }),
+      ]),
+    );
+    await owner.next(
+      (e) =>
+        e.type === "rooms.changed" &&
+        !!e.room.sessions?.some((s) => s.id === a && s.title === "归档结论" && s.archived),
+    );
+  });
+
   it("访客 @ 房主的 Agent 需要房主批准；访客自己不能批准", async () => {
     const { invite, redeem, join, api, guestHeaders } = await start();
     const owner = await join("rd", "human");

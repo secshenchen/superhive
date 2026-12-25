@@ -74,6 +74,64 @@ describe("HiveDatabase", () => {
     expect(db.getInboxCursor(agentA.id, a)).toBeUndefined();
   });
 
+  it("renames sub-sessions with title normalization and keeps history, source and archived state intact", () => {
+    const source = db.createMessage(human, {
+      clientMessageId: "rename-source",
+      content: "Origin",
+    }).message;
+    const other = db.upsertParticipant({ roomId: "other", username: "Other", type: "human" });
+    const a = db.createSession(human.roomId, "旧标题", source.id);
+    const msg = db.createMessage(human, {
+      clientMessageId: "rename-msg",
+      content: "inside",
+      sessionId: a,
+    }).message;
+    db.setInboxCursor(agentA.id, msg.seq, a);
+
+    expect(db.renameSession("general", a, "新设计稿")).toBe(true);
+    expect(db.sessions("general").find((item) => item.id === a)).toMatchObject({
+      id: a,
+      title: "新设计稿",
+      archived: false,
+      firstSeq: msg.seq,
+      latestSeq: msg.seq,
+      unreadSeq: msg.seq,
+      source: { messageId: source.id, seq: source.seq, senderName: human.username },
+    });
+    expect(db.getMessages("general", 0, 10, a).map((m) => m.id)).toEqual([msg.id]);
+    expect(db.getInboxCursor(agentA.id, a)).toBe(msg.seq);
+
+    // 空白折叠、不可见危险字符清洗、同名幂等、80 字上限
+    expect(db.renameSession("general", a, "  架构\u202e\n\t  评审  ")).toBe(true);
+    expect(db.sessions("general").find((item) => item.id === a)?.title).toBe("架构 评审");
+    expect(db.renameSession("general", a, "架构 评审")).toBe(true);
+    const maxTitle = "字".repeat(80);
+    expect(db.renameSession("general", a, maxTitle)).toBe(true);
+    expect(db.sessions("general").find((item) => item.id === a)?.title).toBe(maxTitle);
+
+    for (const invalid of ["", "   ", "\u202e\u202c", "\u0007\u200f", "字".repeat(81)]) {
+      expect(() => db.renameSession("general", a, invalid)).toThrow(
+        expect.objectContaining({ code: "INVALID_SESSION" }),
+      );
+    }
+
+    // 跨房间、不存在的 ID、main 均返回 false 且不改动原标题
+    expect(db.renameSession(other.roomId, a, "跨房")).toBe(false);
+    expect(db.renameSession("general", "00000000-0000-4000-8000-000000000099", "不存在")).toBe(
+      false,
+    );
+    expect(db.renameSession("general", "main", "改主对话")).toBe(false);
+    expect(db.sessions("general").find((item) => item.id === a)?.title).toBe(maxTitle);
+
+    // 已归档子会话也可安全重命名且保持归档状态
+    expect(db.archiveSession("general", a, true)).toBe(true);
+    expect(db.renameSession("general", a, "归档复盘")).toBe(true);
+    expect(db.sessions("general").find((item) => item.id === a)).toMatchObject({
+      title: "归档复盘",
+      archived: true,
+    });
+  });
+
   it("pages backwards by seq within one room through the room/seq index", () => {
     const other = db.upsertParticipant({ roomId: "other", username: "Bob", type: "human" });
     const seqs: number[] = [];

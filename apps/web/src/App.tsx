@@ -2785,12 +2785,27 @@ export function App({
           current.map((room) => {
             if (room.id !== item.id) return room;
             if (room.sessions !== item.sessions) {
-              // 写入期间有新通知时，只合并本次创建或删除的目标，不覆盖并发变动。
-              if ("title" in change && !room.sessions?.some((s) => s.id === result.id)) {
+              // 写入期间有新通知时，只合并本次创建、改名或删除的目标，不覆盖并发变动。
+              if (!("id" in change) && !room.sessions?.some((s) => s.id === result.id)) {
                 const created = result.sessions?.find((s) => s.id === result.id);
                 const main = result.sessions?.find((s) => s.id === "main");
                 if (created && main)
                   return { ...room, sessions: [...(room.sessions ?? [main]), created] };
+              }
+              if ("id" in change && "title" in change) {
+                const before = item.sessions?.find((s) => s.id === change.id);
+                const renamed = result.sessions?.find((s) => s.id === change.id);
+                if (before && renamed && room.sessions?.some((s) => s.id === change.id)) {
+                  return {
+                    ...room,
+                    sessions: room.sessions.map((s) =>
+                      s.id === change.id && s.title === before.title
+                        ? { ...s, title: renamed.title }
+                        : s,
+                    ),
+                  };
+                }
+                return room;
               }
               if (!("confirm" in change) || !room.sessions?.some((s) => s.id === change.id))
                 return room;

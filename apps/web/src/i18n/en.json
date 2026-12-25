@@ -17,6 +17,8 @@
   "有未完成任务": "Unfinished tasks",
   "搜索会话": "Search sessions",
   "新建子会话": "New session",
+  "重命名…": "Rename…",
+  "重命名子会话": "Rename session",
   "{0} 的会话": "Sessions in {0}",
   "返回会话": "Active sessions",
   "请输入会话名称": "Enter a session name",

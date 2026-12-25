@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   sessionReadKey,
+  stripUnsafeCharacters,
   type ChatMessage,
   type Invocation,
   type RoomSession,
@@ -17,6 +19,7 @@ import {
   type ContextMenuState,
   type ContextMenuItem,
 } from "./context-menu";
+import { returnFocus } from "./focus-return";
 import { Input } from "./input";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
@@ -45,6 +48,7 @@ export type SessionStatus = {
 type Status = SessionStatus;
 type Change =
   | { title: string; sourceMessageId?: string | undefined }
+  | { id: string; title: string }
   | { id: string; archived: boolean }
   | { id: string; confirm: true; latestSeq: number };
 
@@ -55,12 +59,22 @@ export async function saveSession(
   change: Change,
 ) {
   const removing = "confirm" in change;
+  const renaming = "id" in change && "title" in change;
   const path = base + "/api/rooms/" + encodeURIComponent(room.id) + "/sessions";
-  const response = await fetch(removing ? path + "/" + encodeURIComponent(change.id) : path, {
-    method: removing ? "DELETE" : "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    body: JSON.stringify(removing ? { confirm: true, latestSeq: change.latestSeq } : change),
-  });
+  const response = await fetch(
+    removing || renaming ? path + "/" + encodeURIComponent(change.id) : path,
+    {
+      method: removing ? "DELETE" : renaming ? "PATCH" : "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(
+        removing
+          ? { confirm: true, latestSeq: change.latestSeq }
+          : renaming
+            ? { title: change.title }
+            : change,
+      ),
+    },
+  );
   if (!response.ok)
     throw new Error(serverError(await response.json().catch(() => undefined)) ?? t("会话保存失败"));
   return (await response.json()) as { id: string; sessions?: RoomSession[]; room?: RoomSummary };
@@ -264,16 +278,149 @@ function duplicateTitles(room: RoomSummary) {
   return duplicates;
 }
 
+type RenameTarget = {
+  item: RoomSession;
+  trigger?: HTMLElement;
+  fallback?: HTMLElement | null | undefined;
+};
+
+function useSessionRename(defaultFallback?: () => HTMLElement | null | undefined) {
+  const [renaming, setRenaming] = useState<RenameTarget>();
+  function closeRename(target: RenameTarget) {
+    setRenaming(undefined);
+    const focusTarget = target.trigger?.isConnected
+      ? target.trigger
+      : target.fallback?.isConnected
+        ? target.fallback
+        : defaultFallback?.();
+    if (focusTarget?.isConnected) returnFocus(focusTarget);
+  }
+  return { renaming, setRenaming, closeRename };
+}
+
+function SessionRenameDialog({
+  target,
+  directory,
+  onClose,
+}: {
+  target: RenameTarget;
+  directory: SessionDirectory;
+  onClose: () => void;
+}) {
+  const live = directory.room.sessions?.find((item) => item.id === target.item.id);
+  const currentTitle = live?.title ?? target.item.title;
+  const [name, setName] = useState(target.item.title);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const alive = useRef(true);
+  const formId = useId();
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      const active = document.activeElement;
+      if (
+        (!active || active === document.body) &&
+        !target.trigger?.isConnected &&
+        target.fallback?.isConnected
+      )
+        returnFocus(target.fallback);
+    };
+  }, [target]);
+  useEffect(() => {
+    input.current?.focus({ preventScroll: true });
+    input.current?.select();
+  }, []);
+  const normalized = stripUnsafeCharacters(name).replace(/\s+/g, " ").trim();
+  const empty = !normalized;
+  const disabled =
+    empty || normalized === currentTitle || normalized.length > 80 || !directory.canManage;
+
+  async function submit() {
+    if (busy || disabled) return;
+    if (document.activeElement !== input.current) input.current?.focus({ preventScroll: true });
+    setBusy(true);
+    setError(undefined);
+    try {
+      await directory.write({ id: target.item.id, title: normalized });
+      if (alive.current) onClose();
+    } catch (reason) {
+      if (alive.current) setError(reason instanceof Error ? reason.message : t("会话保存失败"));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
+
+  return (
+    <AppDialog
+      size="sm"
+      className="session-dialog"
+      initialFocus={input}
+      tabThroughButtons
+      onKeyDown={(event) => {
+        if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown"))
+          event.stopPropagation();
+      }}
+      onClose={onClose}
+      title={t("重命名子会话")}
+      footer={
+        <div className="dialog-actions">
+          <Button onClick={onClose}>{t("取消")}</Button>
+          <Tooltip content={empty ? t("请输入会话名称") : undefined}>
+            <Button
+              variant="primary"
+              type="submit"
+              form={formId}
+              disabled={disabled}
+              loading={busy}
+            >
+              {t("保存")}
+            </Button>
+          </Tooltip>
+        </div>
+      }
+    >
+      {error && (
+        <div role="alert" className="session-error">
+          {error}
+        </div>
+      )}
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <Input
+          ref={input}
+          value={name}
+          maxLength={80}
+          placeholder={t("会话名称")}
+          aria-label={t("会话名称")}
+          onChange={(event) => {
+            setName(event.target.value);
+            if (error) setError(undefined);
+          }}
+        />
+      </form>
+    </AppDialog>
+  );
+}
+
 function SessionRow({
   directory,
   item,
   duplicate,
   panel,
+  onRename,
 }: {
   directory: SessionDirectory;
   item: RoomSession;
   duplicate: boolean;
   panel?: { busy: string | undefined; toggle: () => void };
+  onRename: (target: RenameTarget) => void;
 }) {
   const { room, pins, canManage } = directory;
   const key = sessionReadKey(room.id, item.id);
@@ -376,6 +523,14 @@ function SessionRow({
     }
   }
 
+  function openRename() {
+    if (!canManage || !child || saving || panel?.busy) return;
+    const trigger = point?.anchor;
+    const fallback = trigger && listFallback(trigger);
+    trigger?.focus({ preventScroll: true });
+    onRename({ item, ...(trigger ? { trigger } : {}), fallback });
+  }
+
   function actions(): ContextMenuItem[] {
     const items: ContextMenuItem[] = [
       { label: t("打开"), onSelect: () => directory.select(item.id) },
@@ -388,6 +543,7 @@ function SessionRow({
     if (canManage) {
       const busy = saving || !!panel?.busy;
       items.push(
+        { label: t("重命名…"), disabled: busy, onSelect: () => openRename() },
         { label: toggleLabel, disabled: busy, onSelect: () => void change(false) },
         "separator",
         {
@@ -455,6 +611,7 @@ function SessionRow({
 
 export function SessionBranch({ directory, open }: { directory: SessionDirectory; open: Open }) {
   const { room, current, pins } = directory;
+  const { renaming, setRenaming, closeRename } = useSessionRename();
   const duplicates = duplicateTitles(room);
   const entries = sorted(
     (room.sessions ?? []).filter((item) => !item.archived || item.id === current),
@@ -464,29 +621,42 @@ export function SessionBranch({ directory, open }: { directory: SessionDirectory
   const active = entries.find((item) => item.id === current);
   if (active && !rows.includes(active)) rows[rows.length - 1] = active;
   return (
-    <div
-      className="session-branch"
-      onKeyDown={(event) => {
-        if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown"))
+    <>
+      <div
+        className="session-branch"
+        onKeyDown={(event) => {
+          if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown"))
+            event.stopPropagation();
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
           event.stopPropagation();
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
-    >
-      {rows.map((item) => (
-        <SessionRow
-          key={item.id}
-          item={item}
-          directory={directory}
-          duplicate={duplicates.has(title(item))}
-        />
-      ))}
-      <Button size="sm" variant="ghost" onClick={(event) => open(event.currentTarget)}>
-        {t("查看全部会话")}
-      </Button>
-    </div>
+        }}
+      >
+        {rows.map((item) => (
+          <SessionRow
+            key={item.id}
+            item={item}
+            directory={directory}
+            duplicate={duplicates.has(title(item))}
+            onRename={setRenaming}
+          />
+        ))}
+        <Button size="sm" variant="ghost" onClick={(event) => open(event.currentTarget)}>
+          {t("查看全部会话")}
+        </Button>
+      </div>
+      {renaming &&
+        createPortal(
+          <SessionRenameDialog
+            key={renaming.item.id}
+            target={renaming}
+            directory={directory}
+            onClose={() => closeRename(renaming)}
+          />,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -519,6 +689,7 @@ export function SessionDialog({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
+  const { renaming, setRenaming, closeRename } = useSessionRename(() => input.current);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -567,111 +738,122 @@ export function SessionDialog({
   }
   const search = t("搜索会话");
   return (
-    <AppDialog
-      size="sm"
-      className="session-dialog"
-      initialFocus={input}
-      tabThroughButtons
-      onClose={close}
-      title={creating ? t("新建子会话") : t("{0} 的会话", { 0: room.name })}
-      tools={
-        !creating && (
-          <IconButton
-            label={t("新建子会话")}
-            onClick={() => {
-              setError(undefined);
-              setCreating(true);
-            }}
-          >
-            <Icon name="plus" size={18} />
-          </IconButton>
-        )
-      }
-      toolbar={
-        !creating && (
-          <>
-            <Input
-              ref={input}
-              type="search"
-              value={query}
-              prefix={<Icon name="search" size={15} />}
-              placeholder={search}
-              aria-label={search}
-              onChange={(event) => setQuery(event.target.value)}
-              onClear={() => setQuery("")}
-            />
-            <Button
-              variant="ghost"
-              aria-pressed={archived}
+    <>
+      <AppDialog
+        size="sm"
+        className="session-dialog"
+        initialFocus={input}
+        tabThroughButtons
+        onClose={close}
+        title={creating ? t("新建子会话") : t("{0} 的会话", { 0: room.name })}
+        tools={
+          !creating && (
+            <IconButton
+              label={t("新建子会话")}
               onClick={() => {
-                setArchived(!archived);
                 setError(undefined);
+                setCreating(true);
               }}
             >
-              {archived ? t("返回会话") : t("已归档")}
-            </Button>
-          </>
-        )
-      }
-      footer={
-        creating && (
-          <div className="dialog-actions">
-            <Button onClick={close}>{t("取消")}</Button>
-            <Tooltip content={!name.trim() ? t("请输入会话名称") : undefined}>
+              <Icon name="plus" size={18} />
+            </IconButton>
+          )
+        }
+        toolbar={
+          !creating && (
+            <>
+              <Input
+                ref={input}
+                type="search"
+                value={query}
+                prefix={<Icon name="search" size={15} />}
+                placeholder={search}
+                aria-label={search}
+                onChange={(event) => setQuery(event.target.value)}
+                onClear={() => setQuery("")}
+              />
               <Button
-                variant="primary"
-                type="submit"
-                form="session-create"
-                disabled={!name.trim() || !directory.canCreate}
-                loading={busy === "create"}
+                variant="ghost"
+                aria-pressed={archived}
+                onClick={() => {
+                  setArchived(!archived);
+                  setError(undefined);
+                }}
               >
-                {t("创建")}
+                {archived ? t("返回会话") : t("已归档")}
               </Button>
-            </Tooltip>
+            </>
+          )
+        }
+        footer={
+          creating && (
+            <div className="dialog-actions">
+              <Button onClick={close}>{t("取消")}</Button>
+              <Tooltip content={!name.trim() ? t("请输入会话名称") : undefined}>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  form="session-create"
+                  disabled={!name.trim() || !directory.canCreate}
+                  loading={busy === "create"}
+                >
+                  {t("创建")}
+                </Button>
+              </Tooltip>
+            </div>
+          )
+        }
+      >
+        {error && (
+          <div role="alert" className="session-error">
+            {error}
           </div>
-        )
-      }
-    >
-      {error && (
-        <div role="alert" className="session-error">
-          {error}
-        </div>
+        )}
+        {creating ? (
+          <form
+            id="session-create"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void write();
+            }}
+          >
+            <Input
+              ref={input}
+              value={name}
+              maxLength={80}
+              placeholder={t("会话名称")}
+              aria-label={t("会话名称")}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <p className="session-note">
+              {panel.source
+                ? t("继续讨论 #{0}，仅带入这条消息。", { 0: panel.source.seq })
+                : t("共享房间成员和工作区，Agent 单独记住这里的对话。")}
+            </p>
+          </form>
+        ) : matches.length ? (
+          matches.map((item) => (
+            <SessionRow
+              key={item.id}
+              directory={directory}
+              item={item}
+              duplicate={duplicates.has(title(item))}
+              panel={{ busy, toggle: () => void write(item) }}
+              onRename={setRenaming}
+            />
+          ))
+        ) : (
+          <p className="session-note">{query ? t("没有匹配的会话") : t("没有已归档的会话")}</p>
+        )}
+      </AppDialog>
+      {renaming && (
+        <SessionRenameDialog
+          key={renaming.item.id}
+          target={renaming}
+          directory={directory}
+          onClose={() => closeRename(renaming)}
+        />
       )}
-      {creating ? (
-        <form
-          id="session-create"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void write();
-          }}
-        >
-          <Input
-            ref={input}
-            value={name}
-            maxLength={80}
-            placeholder={t("会话名称")}
-            aria-label={t("会话名称")}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <p className="session-note">
-            {panel.source
-              ? t("继续讨论 #{0}，仅带入这条消息。", { 0: panel.source.seq })
-              : t("共享房间成员和工作区，Agent 单独记住这里的对话。")}
-          </p>
-        </form>
-      ) : matches.length ? (
-        matches.map((item) => (
-          <SessionRow
-            key={item.id}
-            directory={directory}
-            item={item}
-            duplicate={duplicates.has(title(item))}
-            panel={{ busy, toggle: () => void write(item) }}
-          />
-        ))
-      ) : (
-        <p className="session-note">{query ? t("没有匹配的会话") : t("没有已归档的会话")}</p>
-      )}
-    </AppDialog>
+    </>
   );
 }

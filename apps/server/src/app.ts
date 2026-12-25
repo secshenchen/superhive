@@ -11654,6 +11654,53 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
   );
 
+  app.patch<{ Params: { roomId: string; sessionId: string } }>(
+    "/api/rooms/:roomId/sessions/:sessionId",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const params = roomParamsSchema
+        .extend({ sessionId: z.string().uuid() })
+        .safeParse(request.params);
+      const body = z
+        .object({ title: z.string().trim().min(1).max(80) })
+        .strict()
+        .safeParse(request.body);
+      if (!params.success)
+        return reply.code(400).send(errorText(serverText("error.request.invalid")));
+      if (!body.success) {
+        const titleOnly =
+          request.body &&
+          typeof request.body === "object" &&
+          !Array.isArray(request.body) &&
+          Object.keys(request.body).length === 1 &&
+          typeof (request.body as { title?: unknown }).title === "string";
+        return reply
+          .code(400)
+          .send(
+            titleOnly
+              ? { ...errorText(serverText("error.session.titleInvalid")), code: "INVALID_SESSION" }
+              : errorText(serverText("error.request.invalid")),
+          );
+      }
+      const { roomId, sessionId } = params.data;
+      const room = database.getRoom(roomId);
+      if (!room || room.archivedAt)
+        return reply.code(404).send(errorText(serverText("error.room.notFoundOrArchived")));
+      try {
+        if (!database.renameSession(roomId, sessionId, body.data.title))
+          return reply
+            .code(404)
+            .send({ ...errorText(serverText("error.session.missing")), code: "SESSION_NOT_FOUND" });
+      } catch (error) {
+        if (error instanceof HiveError) return reply.code(400).send(hiveErrorBody(error));
+        throw error;
+      }
+      const summary = withBranch(room);
+      broadcastAll({ type: "rooms.changed", room: summary });
+      return { id: sessionId, sessions: summary.sessions };
+    },
+  );
+
   app.delete<{ Params: { roomId: string; sessionId: string } }>(
     "/api/rooms/:roomId/sessions/:sessionId",
     async (request, reply) => {

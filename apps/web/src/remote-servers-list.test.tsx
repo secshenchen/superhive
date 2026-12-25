@@ -1200,7 +1200,7 @@ describe("远程房间侧栏折叠子会话树", () => {
       openWindow: vi.fn(async () => true),
       onSidebarToggle: () => () => undefined,
     });
-    return { ...bridge, show };
+    return { ...bridge, show, list };
   }
 
   function SessionHarness({ local }: { local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> }) {
@@ -1227,7 +1227,7 @@ describe("远程房间侧栏折叠子会话树", () => {
   }
 
   it("有子会话时显示左侧展开箭头与缩进树；支持切换子会话、主对话、查看全部会话与新建，且访客菜单不展示归档和删除", async () => {
-    const { show } = installEmbedWithSessions();
+    const { show, push, list } = installEmbedWithSessions();
     const { local } = installLocal([]);
     render(<SessionHarness local={local} />);
 
@@ -1266,11 +1266,12 @@ describe("远程房间侧栏折叠子会话树", () => {
     fireEvent.click(within(designItem).getByRole("button", { name: "在 设计评审 新建子会话" }));
     expect(show).toHaveBeenLastCalledWith({ origin, roomId: "kx001", sessionAction: "create" });
 
-    // 子会话右键/更多菜单仅保留「打开」「置顶」，不展示房主专属的「归档」和「删除子话题」
+    // 子会话右键/更多菜单仅保留「打开」「置顶」，不展示房主专属的「重命名…」「归档」和「删除子话题」
     fireEvent.contextMenu(subBBtn);
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "打开" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "置顶" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: "重命名…" })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: "归档" })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: "删除子话题" })).toBeNull();
 
@@ -1280,6 +1281,28 @@ describe("远程房间侧栏折叠子会话树", () => {
       (el) => el.textContent,
     );
     expect(labels).toEqual(["主对话", "方案评审", "接口联调"]);
+
+    // 对方房主重命名子会话后，远程汇报推送更新侧栏标题
+    push([
+      {
+        ...list[0]!,
+        rooms: [
+          room("kx001", {
+            name: "设计评审",
+            current: true,
+            unread: true,
+            sessions: sessions.map((item) =>
+              item.id === subB ? { ...item, title: "定稿评审" } : item,
+            ),
+          }),
+          room("general", { name: "通用" }),
+        ],
+      },
+    ]);
+    const updatedLabels = [...designItem.querySelectorAll(".session-branch .session-name")].map(
+      (el) => el.textContent,
+    );
+    expect(updatedLabels).toEqual(["主对话", "定稿评审", "接口联调"]);
 
     // 收起与重新展开
     const expandBtn = within(designItem).getByRole("button", { name: "收起 设计评审 的会话" });
