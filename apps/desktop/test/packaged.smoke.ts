@@ -129,7 +129,7 @@ test("packaged app: terminal and local agents work with fuses on", async () => {
 
 test("packaged CLI starts a remote Agent in the background and can bring it back online", async () => {
   const server = `http://127.0.0.1:${port}`;
-  const { joinToken } = (await (await fetch(`${server}/api/meta`)).json()) as {
+  const { joinToken } = (await page.evaluate(async () => (await fetch("/api/meta")).json())) as {
     joinToken?: string;
   };
   expect(joinToken).toBeTruthy();
