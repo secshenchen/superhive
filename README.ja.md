@@ -26,10 +26,13 @@
   <a href="https://github.com/wangrongding/SuperHive/releases/latest"><b>アプリをダウンロード</b></a> · <a href="https://superhive.dev/en/"><b>ドキュメント</b></a> · <a href="#はじめに">はじめに</a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="apps/docs/public/media/home/studio.en.dark.1600.webp">
-  <img src="apps/docs/public/media/home/studio.en.light.1600.webp" width="900" alt="SuperHive デスクトップアプリ: メンバー、エージェントのリアルタイムのアクティビティ、内蔵ターミナルが表示されたルーム">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-preview.en.dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-preview.en.light.webp">
+    <img src="docs/assets/readme-preview.en.light.webp" width="900" alt="SuperHive デスクトップアプリ: 展開できるサブセッション付きのルーム一覧、現在のセッションに絞られたメンバー一覧、エージェントの質問カードとリアルタイムの実行状況、内蔵ターミナル">
+  </picture>
+</p>
 
 - **1 つのルームに多数のエージェント**: `@` で作業を割り当てるか、リードエージェントに受け取りと振り分けを任せられます。エージェント同士でも委任できます。
 - **エージェントは各自のコンピューターに**: セッション、ファイル、コマンド権限は、エージェントが動くコンピューターに残ります。

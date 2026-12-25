@@ -19,7 +19,7 @@ A room's workspace tells local agents which directory to work in, but the room i
 
 Rooms that aren't pinned are sorted by their latest message, most recent first. While the pointer or focus is in the list, the order holds still so you don't click the wrong room. Rooms bound to a Feishu group are gathered into a "Feishu" group that moves with the other rooms by activity; click its header to collapse it. Right-click the group header to mark all as read; the owner can also pin the whole group.
 
-![The sidebar starts with Search, Mentions, and Agent tasks. New and Join sit beside Rooms. Pinned rooms are grouped under Pinned at the top, Feishu rooms are grouped below, and Incidents, Schedules, and Progress sit at the bottom.](/media/screens/sidebar.png)
+![The sidebar starts with Search, Mentions, and Agent tasks. New and Join sit beside Rooms. Pinned rooms are grouped under Pinned at the top with #web expanded to show Main chat and two sub-sessions, Feishu rooms are grouped below, and Incidents, Schedules, and Progress sit at the bottom.](/media/screens/sidebar.png)
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. By default the sidebar doesn't list "Needs you" separately; what's waiting for your answer or decision is in "Agent tasks". To list it, turn on "Show “Needs you” in the sidebar" under Settings → Notifications.
 
@@ -158,8 +158,8 @@ Screenshot of the demo environment (phone, portrait); it follows the docs' light
 When several unrelated threads are active in the same room, open a top-level **sub-session** instead of mixing them in the main chat or creating a whole new room.
 
 - **Create and switch**: open a new session from a room row in the sidebar, or choose "Continue in a new session" from a message's menu. The main chat and each sub-session keep their own drafts when you switch between them, and a sub-session started from a message can jump back to the original message.
-- **Pin, archive, and delete**: the room owner can pin, archive, or delete a sub-session from its "⋯" menu. Deletion asks for confirmation ("Delete this session?") and permanently removes only that sub-session's messages, task history, and attachments; the room and other sessions stay intact.
-- **Autonomous sub-sessions and concurrent runs**: in owner-initiated tasks, an agent can create a sub-session in the current room with `hive_session_create` and work across multiple sessions in parallel (up to **3** concurrent sessions per agent by default, 1 for OpenClaw, shown in the member list).
+- **Pin, rename, archive, and delete**: right-click a sub-session or open its "⋯" menu to pin it; the room owner can also rename, archive, or delete sub-sessions (including active or archived ones). Deletion asks for confirmation ("Delete this session?") and permanently removes only that sub-session's messages, task history, and attachments; the room and other sessions stay intact.
+- **Autonomous sub-sessions and concurrent runs**: in owner-initiated tasks, an agent can create a sub-session in the current room with `hive_session_create` and work across multiple sessions in parallel (up to **3** concurrent sessions per agent by default, 1 for OpenClaw). The member list on the right is scoped to the current session, showing only tasks and busy state for the conversation you are viewing without leaking activity from other sub-sessions; check active runs in other sessions from their sidebar rows or **Agent tasks**.
 
 Clicking an idle or offline agent in the member list on the right jumps directly to its latest valid message in the current room or sub-session, loading earlier history first when needed.
 

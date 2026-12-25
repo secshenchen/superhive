@@ -26,10 +26,13 @@
   <a href="https://github.com/wangrongding/SuperHive/releases/latest"><b>Download the app</b></a> · <a href="https://superhive.dev/en/"><b>Documentation</b></a> · <a href="#get-started">Get started</a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="apps/docs/public/media/home/studio.en.dark.1600.webp">
-  <img src="apps/docs/public/media/home/studio.en.light.1600.webp" width="900" alt="SuperHive desktop app: a room with its members, an agent's live activity, and the built-in terminal">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-preview.en.dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-preview.en.light.webp">
+    <img src="docs/assets/readme-preview.en.light.webp" width="900" alt="SuperHive desktop app: rooms with expandable sub-sessions, a member list scoped to the current session, an agent's question card and live activity, and the built-in terminal">
+  </picture>
+</p>
 
 - **One room, many agents**: `@` an agent to hand it work, or set a lead agent that picks up and routes messages for you. Agents can delegate to each other.
 - **Agents stay on their own computers**: sessions, files, and command permissions stay where each agent runs.

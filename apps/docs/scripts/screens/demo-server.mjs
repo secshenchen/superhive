@@ -74,7 +74,7 @@ export const OWNER = "荣顶";
 const AGENTS = {
   claude: { provider: "claude", persona: "架构设计与代码 review" },
   "claude-2": { provider: "claude", persona: "前端页面与交互" },
-  "claude-3": { provider: "claude", persona: "补测试与回归检查" },
+  "claude-3": { provider: "claude", persona: "补测试与回归检查", concurrent: true },
   "claude-4": { provider: "claude", persona: "文档与小改动" },
   codex: { provider: "codex", persona: "写代码、修 bug、补测试" },
   "codex-2": { provider: "codex", persona: "运维脚本与环境巡检" },
@@ -995,7 +995,12 @@ function seedDatabase(databasePath, repo) {
   );
   // 演示房间已有成员，按已读当前版本处理，避免更新提示遮住截图中的成员栏和终端。
   database.setSetting("whats-new", require("../../packages/superhive/package.json").version);
-  return database;
+  // #web 挂两个子会话：展示最新侧栏子会话折叠树、跨子会话并发执行与右侧成员栏按当前会话隔离。
+  const webSessions = {
+    coupon: database.createSession("web", "优惠券边界核对"),
+    audit: database.createSession("web", "移动端金额走查"),
+  };
+  return { database, webSessions };
 }
 
 /* ---------------- 经真实协议上线的假成员 ---------------- */
@@ -1030,7 +1035,15 @@ class Member {
       participantType: this.type,
       roomId: this.room,
       token: this.token,
-      ...(this.agent ? { provider: this.agent.provider, persona: this.agent.persona } : {}),
+      ...(this.agent
+        ? {
+            provider: this.agent.provider,
+            persona: this.agent.persona,
+            features: this.agent.concurrent
+              ? ["room-sessions", "concurrent-sessions"]
+              : ["room-sessions"],
+          }
+        : {}),
     });
     await this.next((event) => event.type === "room.snapshot");
     // 心跳：不发的话超时后会被当成离线
@@ -1144,7 +1157,7 @@ class Member {
 }
 
 /** 一段对话：人 @ Agent，Agent 开工、回复或提问；返回各条消息，之后统一改时间 */
-async function playScenario(url, token, assets) {
+async function playScenario(url, token, assets, webSessions) {
   const members = [];
   const join = async (room, name, type) => {
     const member = await new Member(url, token, room, name, type, AGENTS[name]).connect();
@@ -1399,6 +1412,60 @@ async function playScenario(url, token, assets) {
     ],
   });
 
+  // #web 子会话 1：优惠券边界核对（已完成，留未读蓝点）
+  const couponAsk = await zhou.say(
+    "@codex-3 优惠券叠加满减时，如果单品均摊有 1 分尾差，最后一件会不会变成负数？",
+    { sessionId: webSessions.coupon },
+  );
+  at(couponAsk, 24 * MINUTE);
+  const researcher = online["web:codex-3"];
+  const couponTask = await researcher.mentioned((message) => message.id === couponAsk.id);
+  researcher.report(couponTask.id, "running");
+  const couponReply = await researcher.say(
+    "查过 applyCoupon 了：尾差先记到最后一件，再过一层 Math.max(0, ...) 兜底，单品和合计都不会变负；已顺手补了 2 条边界用例。",
+    { parentMessageId: couponTask.id, sessionId: webSessions.coupon },
+  );
+  researcher.report(couponTask.id, "completed", { replyMessageId: couponReply.id });
+  at(couponReply, 21 * MINUTE);
+
+  // #web 子会话 2：移动端金额走查（claude-3 正在该子会话中并行执行；主对话的右侧成员栏按会话隔离，不误标蓝点）
+  const auditAsk = await zhou.say(
+    "@claude-3 对照金额显示规范，再巡检一遍移动端结算页和优惠明细组件。",
+    { sessionId: webSessions.audit },
+  );
+  at(auditAsk, 14 * MINUTE);
+  const auditTask = await testers.mentioned((message) => message.id === auditAsk.id);
+  testers.report(auditTask.id, "running");
+  testers.send({
+    type: "agent.typing",
+    active: true,
+    turnsBySession: { [webSessions.audit]: [{ messageId: auditTask.id, attempt: 1 }] },
+  });
+  const auditStarted = Date.now() - 13 * MINUTE;
+  const auditStep = (offset) => new Date(auditStarted + offset * 1000).toISOString();
+  testers.send({
+    type: "invocation.trace",
+    messageId: auditTask.id,
+    steps: [
+      {
+        id: "a1",
+        kind: "tool",
+        tool: "search",
+        name: "rg",
+        summary: "formatPrice|toFixed",
+        status: "ok",
+        startedAt: auditStep(0),
+        endedAt: auditStep(2),
+      },
+      {
+        id: "a2",
+        kind: "text",
+        text: "正在核对移动端结算页与优惠明细的千分位和负号位置。",
+        startedAt: auditStep(5),
+      },
+    ],
+  });
+
   // infra：codex-2 上游出错中断，等你决定
   const restart = await linOps.say(
     "@codex-2 重启预发环境的订单队列 worker，确认积压清空后告诉我。",
@@ -1455,6 +1522,7 @@ async function playScenario(url, token, assets) {
     running: [
       { messageId: formatTask.id, startedAt: new Date(started) },
       { messageId: detailTask.id, startedAt: new Date(detailStarted) },
+      { messageId: auditTask.id, startedAt: new Date(auditStarted) },
     ],
   };
 }
@@ -1543,7 +1611,7 @@ const databasePath = path.join(dataDir, "hive.sqlite");
 fs.mkdirSync(dataDir, { recursive: true });
 const repo = createRepository();
 const cliDirs = createFakeClis();
-const seeded = seedDatabase(databasePath, repo);
+const { database: seeded, webSessions } = seedDatabase(databasePath, repo);
 const worktrees = await seedWorktrees(seeded, repo);
 seedWhiteboard(seeded, repo, worktrees);
 seedIncidents(seeded);
@@ -1581,6 +1649,7 @@ const latest = Object.fromEntries(
 const app = await buildApp({
   databasePath,
   token,
+  ownerPassword: "demo-owner-password-only",
   staticDir: path.join(ROOT, "apps/web/dist"),
   keepAwake: false,
   imKeyPath,
@@ -1656,7 +1725,7 @@ const assets = {
   checkout: fs.readFileSync(path.join(HOME, "assets/checkout.png")),
   order: fs.readFileSync(path.join(HOME, "assets/order.png")),
 };
-const scenario = await playScenario(url, token, assets);
+const scenario = await playScenario(url, token, assets, webSessions);
 members = scenario.members;
 backdate(databasePath, { ...scenario, fixed: feishuTimes });
 await waitForCleanupNotice(url, app.localSecret);
@@ -1678,4 +1747,6 @@ control = http.createServer((request, response) => {
 });
 await new Promise((resolve) => control.listen(0, "127.0.0.1", resolve));
 const controlUrl = `http://127.0.0.1:${control.address().port}`;
-console.log(`DEMO_READY ${JSON.stringify({ url, owner: OWNER, home: HOME, control: controlUrl })}`);
+console.log(
+  `DEMO_READY ${JSON.stringify({ url, owner: OWNER, home: HOME, control: controlUrl, localSecret: app.localSecret })}`,
+);

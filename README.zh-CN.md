@@ -26,10 +26,13 @@
   <a href="https://github.com/wangrongding/SuperHive/releases/latest"><b>下载客户端</b></a> · <a href="https://superhive.dev/"><b>文档站</b></a> · <a href="#先用起来">快速上手</a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="apps/docs/public/media/home/studio.dark.1600.webp">
-  <img src="apps/docs/public/media/home/studio.light.1600.webp" width="900" alt="SuperHive 客户端：房间、成员、Agent 执行过程和内置终端">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-preview.dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-preview.light.webp">
+    <img src="docs/assets/readme-preview.light.webp" width="900" alt="SuperHive 桌面客户端：左侧带可折叠子会话的房间列表，中间为提问卡片、实时执行过程与内置终端，右侧为按当前会话隔离的成员列表">
+  </picture>
+</p>
 
 - **一个房间，多个 Agent**：@ 谁就派给谁，也可以设一个主 Agent 自动接话、分派；Agent 之间能互相委派。
 - **Agent 留在各自电脑上**：会话、文件和命令权限都留在 Agent 所在的电脑。

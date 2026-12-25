@@ -185,6 +185,20 @@ export const TEXT = {
   "优惠行手拼了「- ¥」和整数，改成 formatPrice(-discount)。":
     "The discount row hand-builds “- ¥” plus a whole number; switching to formatPrice(-discount).",
 
+  // #web 子会话（侧栏折叠树与子会话摘要）
+  移动端金额走查: "Mobile price audit",
+  优惠券边界核对: "Coupon edge cases",
+  "优惠券叠加满减时，如果单品均摊有 1 分尾差，最后一件会不会变成负数？":
+    "when stacking coupons, could the 1-cent remainder on the last item push its price negative?",
+  "查过 applyCoupon 了：尾差先记到最后一件，再过一层 Math.max(0, ...) 兜底，单品和合计都不会变负；已顺手补了 2 条边界用例。":
+    "Checked applyCoupon: the remainder goes on the last item before Math.max(0, ...) clamps it, so neither item nor total goes negative. Added 2 edge-case tests.",
+  "对照金额显示规范，再巡检一遍移动端结算页和优惠明细组件。":
+    "audit mobile checkout and discount breakdown components against the price display guidelines.",
+  "对照金额显示规范，再巡检一遍移动端结算页和优惠明细组件":
+    "audit mobile checkout and discount breakdown components",
+  "正在核对移动端结算页与优惠明细的千分位和负号位置。":
+    "Checking thousands separators and minus-sign placement on mobile checkout and discounts.",
+
   // 绑了飞书群的房间（群名、群里的人、群里的机器人和消息）
   结算改版项目群: "Checkout revamp",
   林晓: "Lin",
